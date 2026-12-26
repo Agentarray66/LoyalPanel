@@ -1,0 +1,18 @@
+{
+  "name": "loyal-panel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first inference control panel with an OpenAI and Anthropic compatible API gateway.",
+  "type": "commonjs",
+  "main": "src/gateway.cjs",
+  "scripts": {
+    "start": "node src/gateway.cjs",
+    "panel": "node src/launcher.cjs open",
+    "open": "node src/launcher.cjs open",
+    "stop": "node src/launcher.cjs stop",
+    "test": "node --test tests/unit.test.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

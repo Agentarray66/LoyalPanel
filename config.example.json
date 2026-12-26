@@ -1,0 +1,27 @@
+{
+  "panelPort": 8787,
+  "apiPort": 8788,
+  "enginePort": 18080,
+  "modelPath": "models/model.gguf",
+  "serverExe": "runtime/llama-server.exe",
+  "modelAlias": "loyal",
+  "autoStartEngine": false,
+  "engine": {
+    "ctxSize": 8192,
+    "gpuLayers": 0,
+    "flashAttn": "auto",
+    "threads": 4,
+    "threadsBatch": 4,
+    "parallel": 1,
+    "cacheTypeK": "f16",
+    "cacheTypeV": "f16",
+    "temperature": 1.0,
+    "topP": 0.95,
+    "topK": 20,
+    "minP": 0,
+    "presencePenalty": 1.5,
+    "diskMode": false,
+    "sleepIdleSeconds": 120,
+    "extraArgs": []
+  }
+}

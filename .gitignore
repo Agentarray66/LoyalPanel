@@ -1,0 +1,55 @@
+# Local runtime state, credentials and machine-readable private data
+/data/
+/runtime/
+/models/
+/logs/
+/test-results/
+/coverage/
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+.netrc
+
+# Models and native binaries are distributed separately
+*.gguf
+*.ggml
+*.bin
+*.exe
+*.dll
+*.so
+*.dylib
+*.cubin
+*.fatbin
+*.ptx
+*.o
+*.obj
+*.pdb
+*.lib
+*.a
+
+# Logs, reports, captures and runtime metadata
+*.log
+*.pid
+*.tmp
+*.har
+*.trace
+*.cpuprofile
+*.heapprofile
+
+# Editor and OS cruft
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.lnk
+*.swp
+*~
