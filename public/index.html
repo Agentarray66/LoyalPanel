@@ -47,11 +47,22 @@
     </header>
 
     <main>
+      <section id="modelSwitcher" class="model-switcher" aria-label="模型库与切换">
+        <div class="model-switcher-head">
+          <div>
+            <span class="eyebrow"><i class="live-dot"></i>MODEL LIBRARY</span>
+            <h2>模型工作台 <small>切换后各模型保留自己的参数与运行状态</small></h2>
+          </div>
+          <span id="activeModelHint" class="model-active-hint">正在读取模型库…</span>
+        </div>
+        <div id="modelChoices" class="model-choices" role="group" aria-label="可用模型"></div>
+        <p id="modelDiscoveredHint" class="model-discovered-hint"></p>
+      </section>
       <section id="overview" class="hero-grid">
         <article class="card hero-card">
           <div class="card-topline">
-            <span class="eyebrow"><i class="live-dot"></i>LOCAL INFERENCE ENGINE</span>
-            <div class="chips"><span class="chip">GGUF</span><span class="chip">LOCAL</span><span class="chip">OPENAI API</span></div>
+            <span class="eyebrow"><i class="live-dot"></i><span id="heroKicker">LOCAL INFERENCE ENGINE</span></span>
+            <div class="chips" id="heroChips"><span class="chip">GGUF</span><span class="chip">LOCAL</span><span class="chip">OPENAI API</span></div>
           </div>
 
           <div class="hero-main">
@@ -66,9 +77,9 @@
               <span class="orbit-node node-a"></span><span class="orbit-node node-b"></span><span class="orbit-node node-c"></span>
             </div>
             <div class="hero-copy">
-              <p class="hero-kicker">LOYAL <span>/</span> 6GB</p>
-              <h1>思考在本机，<br><em>回答由 Loyal。</em></h1>
-              <p class="hero-desc">27B 三元权重模型 · 262K 原生上下文 · 支持深度思考与工具调用</p>
+              <p class="hero-kicker" id="heroFlavor">LOYAL <span>/</span> 6GB</p>
+              <h1 id="heroTitle">思考在本机，<br><em>回答由 Loyal。</em></h1>
+              <p class="hero-desc" id="heroDesc">27B 三元权重模型 · 262K 原生上下文 · 支持深度思考与工具调用</p>
               <div class="state-row">
                 <span class="state-pill"><i id="stateDot"></i><strong id="stateTitle">正在连接控制台…</strong></span>
                 <span id="stateDetail" class="state-detail">读取运行状态</span>
@@ -291,16 +302,17 @@
 
         <section id="settings" class="card section-card">
           <div class="section-head compact">
-            <div><span class="eyebrow">INFERENCE PROFILE</span><h2>推理设置</h2><p>按当前运行时显示；修改后保存，重启模型即可生效。</p></div>
+            <div><span class="eyebrow">INFERENCE PROFILE</span><h2>推理设置</h2><p id="settingsSubtitle">当前模型的独立配置。修改后保存，重启模型即可生效。</p></div>
             <span class="gpu-tag" id="profileGpu">GPU 待检测</span>
           </div>
           <form id="settingsForm" class="settings-form" novalidate>
             <label class="field"><span>上下文长度 <small>ctx-size</small></span><select id="setCtx" name="ctxSize"><option value="4096">4,096 tokens · 最小</option><option value="8192">8,192 tokens · 初始值</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option><option value="65536">65,536 tokens</option><option value="98304">98,304 tokens</option><option value="131072">131,072 tokens</option></select></label>
-            <label class="field"><span>GPU 卸载层数 <small>gpu-layers</small></span><select id="setGpuLayers" name="gpuLayers"><option value="0">0 · 纯 CPU</option><option value="8">8 · 少量卸载</option><option value="16">16 · 部分卸载</option><option value="24">24 · 均衡</option><option value="32">32 · 较多卸载</option><option value="48">48 · 大部分卸载</option><option value="99">99 · 全量卸载</option></select></label>
-            <label class="field"><span>Flash Attention <small>flash-attn</small></span><select id="setFlash" name="flashAttn"><option value="on">on · 启用（推荐）</option><option value="off">off · 关闭</option><option value="auto">auto · 自动</option></select></label>
-            <label class="field"><span>并行请求槽 <small>parallel</small></span><select id="setParallel" name="parallel"><option value="1">1 · 单请求（省显存）</option><option value="2">2 · 两个并发</option><option value="4">4 · 四个并发</option></select></label>
-            <label class="field"><span>CPU 线程数 <small>threads</small></span><input id="setThreads" name="threads" type="number" min="1" max="64" step="1"></label>
-            <label class="field"><span>KV 缓存精度 <small>cache-type</small></span><select id="setCache" name="cacheType"><option value="q4_0">q4_0 · 磁盘模式推荐：最低显存长上下文，有损量化</option><option value="q8_0">q8_0 · 常驻均衡：质量与速度更保守</option><option value="f16">f16 · 最高精度，但长上下文最占显存</option></select></label>
+            <label class="field" id="gpuLayersField"><span>GPU 卸载层数 <small>gpu-layers</small></span><select id="setGpuLayers" name="gpuLayers"><option value="0">0 · 纯 CPU</option><option value="8">8 · 少量卸载</option><option value="16">16 · 部分卸载</option><option value="24">24 · 均衡</option><option value="32">32 · 较多卸载</option><option value="48">48 · 大部分卸载</option><option value="99">99 · 全量卸载</option></select></label>
+            <label class="field" id="flashField"><span>Flash Attention <small>flash-attn</small></span><select id="setFlash" name="flashAttn"><option value="on">on · 启用（推荐）</option><option value="off">off · 关闭</option><option value="auto">auto · 自动</option></select></label>
+            <label class="field" id="parallelField"><span>并行请求槽 <small>parallel</small></span><select id="setParallel" name="parallel"><option value="1">1 · 单请求（省显存）</option><option value="2">2 · 两个并发</option><option value="4">4 · 四个并发</option></select></label>
+            <label class="field" id="threadsField"><span>CPU 线程数 <small>threads</small></span><input id="setThreads" name="threads" type="number" min="1" max="64" step="1"></label>
+            <label class="field" id="cacheField"><span id="cacheLabel">KV 缓存精度 <small>cache-type</small></span><select id="setCache" name="cacheType"><option value="q4_0">q4_0 · 磁盘模式推荐：最低显存长上下文，有损量化</option><option value="q8_0">q8_0 · 常驻均衡：质量与速度更保守</option><option value="f16">f16 · 最高精度，但长上下文最占显存</option></select></label>
+            <label class="field hidden" id="effortField"><span>思考强度 <small>reasoning effort</small></span><select id="setEffort" name="reasoningEffort"><option value="none">none · 直接回答，不思考</option><option value="low">low · 简短思考</option><option value="medium">medium · 平衡（推荐）</option><option value="high">high · 深度推理</option><option value="xhigh">xhigh · 最大思考力度</option></select></label>
             <div class="disk-mode-block" id="diskModeBlock" role="group" aria-labelledby="diskModeTitle">
               <div class="disk-mode-head">
                 <div><span class="eyebrow">DISK ON-DEMAND</span><h3 id="diskModeTitle">磁盘按需模式 <span id="diskModeState" class="mode-pill">未启用</span></h3><p>权重保存在硬盘 GGUF 中，启用后显式使用 <code>mmap</code>、关闭常驻提示缓存，并在空闲后自动卸载模型权重与 KV；下一次推理请求到达时会自动从硬盘重新载入，无需手工启动。</p></div>

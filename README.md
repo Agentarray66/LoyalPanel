@@ -7,8 +7,11 @@
 ## 功能
 
 - **单一控制台**：总览 / 脉冲 / API 接入 / 密钥 / 设置 / 日志，导航在页面内定位，不加载第二套独立界面。
+- **多模型工作台**：后端注册表区分 `llama`（GGUF/llama-server）与 `fermion`（Neutrino-2/fermion-research）后端；选择另一模型时先停止当前引擎，再加载该模型独立保存的参数。未安装对应权重/运行时的条目只做状态提示，不会尝试启动。
+- **界面随模型切换**：Hero 标题、标签、模型 ID 与设置表单由当前后端 profile 驱动。llama.cpp 显示 GPU 分层、Flash Attention、线程、KV精度、采样与磁盘按需模式；Fermion 运行时只显示有效上下文、KV压缩模式、思考强度与自启动，并隐藏不适用的控件，不提交错误字段。
 - **主视觉轨道**：六边形徽章内部有冰白、薄荷、琥珀三个发光质点。停止时三点静止在徽章内部；启动加载时平滑飞入三个共用屏幕法线轴的伪3D大圆；运行中持续绕轨并带很淡的同轨拖尾；停止或待命时平滑飞回内部。核心颜色、装饰环速度和亮度随状态过渡。
 - **实时推理脉冲**：从 `llama-server` 原始输出解析阶段、近3秒生成速度与曲线、累计平均速度、本轮 tokens、上下文负载估算、当前任务进度与计时。只使用一条状态轮询和一条 SSE 日志流。
+- **后端感知遥测**：Fermion 运行时没有 llama.cpp 的逐 token 日志时，显示运行时健康接口返回的有效上下文、KV 模式、解码速率与本轮用量；流式请求期间由网关统计输出增量估算速度，最终用 usage 校正。不保留提示词或回复正文。
 - **硬件遥测**：GPU显存/利用率/温度/功耗、系统内存、CPU负载；每种数据只显示一次，GPU型号只在主视觉展示。数据来自本机运行时、`nvidia-smi` 与操作系统接口。
 - **完整原始日志流**：从引擎、API网关和控制台日志文件按增量推送原文，支持搜索、类别筛选、暂停视图但后台继续接收、自动换行、单行检查器、复制当前视图与下载完整日志。
 - **密钥与接入**：首次启动生成独立 API Key，可在面板创建、命名、复制、轮换与撤销；显示 OpenAI/Anthropic base URL 和模型别名。具体接口见 [API 文档](docs/API.md)。
@@ -28,6 +31,7 @@ src/
   gateway.cjs           回环监听的控制面 + API网关
   engine.cjs            推理运行时子进程管理
   config.cjs            通用默认值与配置校验
+  model-registry.cjs    模型目录、能力/可用性、各后端独立配置与选择
   keys.cjs              API Key 生成、摘要比较、轮换
   anthropic.cjs         Anthropic ↔ OpenAI 请求/响应/流式适配
   logstream.cjs         SSE 原文日志流
@@ -40,11 +44,14 @@ config.example.json     脱敏示例配置
 
 `data/`、`runtime/`、`models/`、`logs/` 与 `test-results/` 不存在于版本控制中，运行时按需创建。
 
+模型选择与每个后端的独立设置保存在本机 `data/models.json`（不提交）。旧版 `data/config.json` 仍作为 llama.cpp 模型配置兼容保存；切换模型不会把某后端的字段写入另一后端。Fermion 运行时状态放在 `data/fermion`。
+
 ## 环境要求
 
 - Node.js **20 或更高版本**。
 - 从源码运行面板和网关不依赖第三方 npm 包，无需 `npm install`。
 - 要实际启动推理，需要自行提供兼容的模型权重与 `llama-server` 原生运行时（含所需的 CUDA/运行库 DLL）。它们不随本仓库分发。
+- 可选的 Neutrino-2 后端需要自行安装 `fermion-research` 官方运行时、兼容的 NVIDIA 驱动/cuBLAS 与 `neutrino-2-server.weights`。公开默认不指向任何个人目录；可用环境变量 `LOYAL_NEUTRINO_DIR` 指定模型目录、`FERMION_PYTHON` 指定隔离运行时解释器。Fermion 模型采用其自身许可证，需自行确认使用条款。
 - `start.cmd`、隐藏启动、`taskkill` 进程管理以及保持唤醒辅助脚本面向 **Windows 10/11**。直接执行 `npm start` 时，静态面板、网关与部分跨平台接口可在其它系统使用，但启动推理前请自行确认进程管理、路径和原生库是否兼容。
 
 ## 快速开始

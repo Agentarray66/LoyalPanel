@@ -24,6 +24,7 @@
     metrics: freshMetrics(), selected: null, paused: false, follow: true, unseen: 0,
     wrap: true, search: '', category: 'all', chars: 0, arrivalTimes: [], latencyMs: null,
     animations: {}, sparkSignature: '', radarSignature: '',
+    modelId: null, kind: 'llama', lastLiveFinished: null,
   };
 
   function toast(message, kind = 'info') {
@@ -213,7 +214,7 @@
     section.dataset.phase = phase;
     // One large, genuinely live rate: tg_3s during decode; prefill tokens/s during prompt.
     let liveSpeed = 0; let mode = 'IDLE · 等待任务';
-    if (phase === 'generate') { liveSpeed = m.gen3; mode = 'GEN · 近 3 秒速率'; }
+    if (phase === 'generate') { liveSpeed = m.gen3; mode = state.kind === 'fermion' ? 'GEN · Fermion 解码速率' : 'GEN · 近 3 秒速率'; }
     else if (phase === 'prompt') { liveSpeed = m.promptRate; mode = 'PREFILL · 预填充吞吐'; }
     else if (phase === 'ready') mode = 'READY · 等待任务';
     else if (phase === 'sleep') mode = 'STANDBY · 磁盘待命';
@@ -228,16 +229,16 @@
     } else if (phase === 'prompt') { trend.className = 'pulse-trend flat'; trend.textContent = `进度 ${(100 * (m.promptProgress || 0)).toFixed(1)}%`; }
     else if (phase === 'ready' && m.lastDecodeTg) { trend.className = 'pulse-trend flat'; trend.textContent = `最近平均 ${m.lastDecodeTg.toFixed(2)} tok/s`; }
     else { trend.className = 'pulse-trend flat'; trend.textContent = '— 等待采样'; }
-    $('speedTg').textContent = phase === 'generate' ? m.genRate.toFixed(2) : m.lastDecodeTg ? m.lastDecodeTg.toFixed(2) : '—';
+    $('speedTg').textContent = phase === 'generate' ? (state.kind === 'fermion' ? '实时' : m.genRate.toFixed(2)) : m.lastDecodeTg ? m.lastDecodeTg.toFixed(2) : '—';
     const shownTokens = phase === 'prompt' ? m.promptTokens : phase === 'generate' ? m.genTokens : m.lastDecodeTokens;
     $('genTokens').textContent = shownTokens === null || shownTokens === undefined ? '—' : fmtInt(shownTokens);
     $('genTokensLabel').textContent = phase === 'prompt' ? '已处理 prompt tokens' : '本轮生成 tokens';
     drawSpark();
-    const ctxSize = state.status?.config?.engine?.ctxSize || 8192; const used = Math.max(0, Number(m.ctxUsed) || 0); const pct = clamp(used / ctxSize * 100, 0, 100);
+    const ctxSize = (state.kind === 'fermion' ? Number(state.status?.engine?.runtime?.maxSeq) : 0) || state.status?.config?.engine?.ctxSize || 8192; const used = Math.max(0, Number(m.ctxUsed) || 0); const pct = clamp(used / ctxSize * 100, 0, 100);
     const arc = $('ctxGaugeArc'); const C = 2 * Math.PI * 51; arc.style.strokeDashoffset = String(C * (1 - pct / 100)); arc.setAttribute('class', `pulse-gauge-arc${pct > 85 ? ' warm' : ''}`);
     $('ctxPct').textContent = `${pct.toFixed(1)}%`; $('ctxUsed').textContent = used ? `${phase === 'generate' && !m.promptTokens ? '≥' : ''}${fmtInt(used)}` : '—'; $('ctxTotal').textContent = fmtInt(ctxSize);
     $('ctxPrompt').textContent = m.promptTokens ? fmtInt(m.promptTokens) : '—'; $('ctxGen').textContent = m.genTokens ? fmtInt(m.genTokens) : '—'; $('ctxFree').textContent = `窗口余量 ${fmtInt(Math.max(0, ctxSize - used))} tokens`;
-    $('ctxModeChip').textContent = `${state.status?.config?.engine?.cacheTypeK || 'q4_0'} · ${Math.round(ctxSize / 1024)}K`;
+    $('ctxModeChip').textContent = state.kind === 'fermion' ? `${state.status?.engine?.runtime?.kvLabel || ('Fermion-KV ' + (state.status?.config?.engine?.kvMode || 'auto'))} · ${Math.round(ctxSize / 1024)}K` : `${state.status?.config?.engine?.cacheTypeK || 'f16'} · ${Math.round(ctxSize / 1024)}K`;
     $('taskPill').textContent = `TASK ${m.task ?? '—'}`;
     const pp = m.promptProgress === null ? 0 : clamp(m.promptProgress * 100, 0, 100);
     $('promptProgressBar').style.width = `${pp}%`; $('promptProgressPct').textContent = m.promptProgress === null ? '—' : `${pp.toFixed(1)}%`;
@@ -282,10 +283,41 @@
   // Telemetry: fed by the console's single /api/status poll in app.js.
   // -------------------------------------------------------------------------
   function renderTelemetry(s) {
-    const e = s.engine || {}; const m = state.metrics;
-    if (e.status === 'stopped') m.phase = 'stopped'; else if (e.status === 'error') m.phase = 'error';
-    else if (e.status === 'running' && e.sleeping && !['prompt', 'generate', 'loading'].includes(m.phase)) m.phase = 'sleep';
-    else if (e.status === 'running' && !e.sleeping && m.phase === 'sleep') m.phase = 'ready';
+    const e = s.engine || {}; const kind = s.config?.kind || 'llama';
+    if (state.modelId !== s.activeModel) {
+      state.modelId = s.activeModel; state.kind = kind; state.metrics = freshMetrics(); state.sparkSignature = ''; state.lastLiveFinished = null;
+      if (state.animations.speed?.raf) cancelAnimationFrame(state.animations.speed.raf); state.animations = {};
+    }
+    const m = state.metrics;
+    if (kind === 'fermion') {
+      if (e.status === 'starting') m.phase = 'loading';
+      else if (e.status === 'stopped') { m.phase = 'stopped'; m.genRate = 0; m.gen3 = 0; }
+      else if (e.status === 'error') { m.phase = 'error'; m.genRate = 0; m.gen3 = 0; }
+      else if (e.status === 'running') {
+        const live = s.live;
+        if (live && live.model === s.config.modelAlias && live.active) {
+          // Fermion streams OpenAI chunks but does not print llama.cpp n_gen rows.
+          // Derive a live estimate from emitted text deltas; final usage replaces it when available.
+          const measured = Number(s.engine?.runtime?.lastDecodeTps) || 0; const rate = measured > 0 ? measured : (live.rate || 0);
+          m.phase = 'generate'; m.task = null; m.genRate = rate; m.gen3 = rate; m.genTokens = live.tokens || 0;
+          m.promptTokens = 0; m.promptRate = 0; m.ctxUsed = 0; m.timings = { totalMs: live.durationMs || (Date.now() - live.startedAt), evalMs: live.firstTokenAt ? Math.max(1, Date.now() - live.firstTokenAt) : undefined };
+          const last = m.history[m.history.length - 1]; if (!last || last.at !== live.startedAt && (Math.abs(last.tg3 - m.gen3) > 0.004 || last.genTokens !== m.genTokens)) { m.history.push({ at: live.startedAt, tg: m.genRate, tg3: m.gen3, genTokens: m.genTokens }); if (m.history.length > 140) m.history.splice(0, m.history.length - 140); }
+        } else if (live && live.model === s.config.modelAlias && !live.active && live.finishedAt && state.lastLiveFinished !== live.finishedAt) {
+          state.lastLiveFinished = live.finishedAt;
+          if (live.tokens > 0) {
+            const measured = Number(s.engine?.runtime?.lastDecodeTps) || 0; const rate = measured > 0 ? measured : live.rate;
+            m.lastTg = rate; m.lastDecodeTg = rate; m.lastDecodeTg3 = rate; m.lastDecodeTokens = live.tokens;
+            m.timings = { totalMs: live.durationMs, evalMs: live.firstTokenAt ? Math.max(1, live.finishedAt - live.firstTokenAt) : undefined, evalTps: rate };
+          }
+          m.phase = 'ready'; m.genRate = 0; m.gen3 = 0; m.genTokens = 0; m.task = null;
+        } else if (['stopped', 'error', 'loading', 'sleep', 'connecting', ''].includes(m.phase)) m.phase = 'ready';
+        else if (m.phase === 'generate') { m.phase = 'ready'; m.genRate = 0; m.gen3 = 0; m.genTokens = 0; }
+      }
+    } else {
+      if (e.status === 'stopped') m.phase = 'stopped'; else if (e.status === 'error') m.phase = 'error'; else if (e.status === 'starting') m.phase = 'loading';
+      else if (e.status === 'running' && e.sleeping && !['prompt', 'generate', 'loading'].includes(m.phase)) m.phase = 'sleep';
+      else if (e.status === 'running' && !e.sleeping && ['sleep', 'stopped', 'loading', 'connecting', ''].includes(m.phase)) m.phase = 'ready';
+    }
     const g = s.gpu;
     if (g) {
       const total = g.memoryTotalMiB || 0; const used = g.memoryUsedMiB || 0; const gpct = total ? clamp(used / total * 100, 0, 100) : 0;
@@ -298,7 +330,7 @@
     const sys = s.system || {}; const rt = Number(sys.memoryTotal || 0); const rf = Number(sys.memoryFree || 0); const ru = Math.max(0, rt - rf); const rp = rt ? clamp(ru / rt * 100, 0, 100) : 0;
     $('ramUsed').textContent = (ru / 1024 ** 3).toFixed(2); $('ramPct').textContent = `${rp.toFixed(1)}%`; $('ramBar').style.width = `${rp}%`; $('ramTotal').textContent = `/ ${(rt / 1024 ** 3).toFixed(1)} GB`; $('ramFree').textContent = `可用 ${(rf / 1024 ** 3).toFixed(2)} GB`;
     const cpu = sys.cpuUsage === null || sys.cpuUsage === undefined ? null : Number(sys.cpuUsage); $('cpuUsage').textContent = cpu === null ? '—' : cpu.toFixed(1); $('cpuBar').style.width = `${cpu === null ? 0 : clamp(cpu, 0, 100)}%`; $('cpuModel').textContent = (sys.cpuModel || 'CPU').replace(/\s+CPU\s+/i, ' '); $('cpuModel').title = sys.cpuModel || ''; $('cpuCores').textContent = sys.cpuCount ? `${sys.cpuCount} 逻辑线程` : '—';
-    const ctxSize = s.config?.engine?.ctxSize || 8192; $('ctxModeChip').textContent = `${s.config?.engine?.cacheTypeK || 'f16'} · ${Math.round(ctxSize / 1024)}K`; $('ctxTotal').textContent = fmtInt(ctxSize);
+    const effectiveCtx = kind === 'fermion' ? Number(s.engine?.runtime?.maxSeq) : 0; const ctxSize = effectiveCtx || s.config?.engine?.ctxSize || 8192; $('ctxModeChip').textContent = kind === 'fermion' ? `${s.engine?.runtime?.kvLabel || ('Fermion-KV ' + (s.config?.engine?.kvMode || 'auto'))} · ${Math.round(ctxSize / 1024)}K` : `${s.config?.engine?.cacheTypeK || 'f16'} · ${Math.round(ctxSize / 1024)}K`; $('ctxTotal').textContent = fmtInt(ctxSize);
     refreshUi();
   }
   window.addEventListener('loyal:status', (event) => { state.status = event.detail; renderTelemetry(event.detail); });

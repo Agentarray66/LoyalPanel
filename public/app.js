@@ -21,7 +21,12 @@
     powerPending: false,
     shutdownRequested: false,
     online: false,
+    modelId: null,
+    modelSwitching: false,
   };
+  // Snapshot the llama.cpp-specific choices once; Fermion profiles use a
+  // different schema and swap these controls without reloading the page.
+  const ORIGINAL_OPTIONS = { ctx: $('setCtx').innerHTML, layers: $('setGpuLayers').innerHTML, cache: $('setCache').innerHTML };
 
   const ICONS = {
     eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.6"/></svg>',
@@ -148,10 +153,89 @@
     btn.setAttribute('aria-label', active ? '关闭保持唤醒，当前已阻止自动休眠和熄屏' : '开启保持唤醒，阻止系统自动休眠和熄屏');
   }
 
+  const MODEL_STATUS_TEXT = { stopped: '已停止', starting: '加载中', running: '运行中', stopping: '停止中', error: '异常', unavailable: '未适配' };
+  function renderModels(s) {
+    const box = $('modelChoices'); const models = Array.isArray(s.models) ? s.models : [];
+    const sig = JSON.stringify(models.map((m) => [m.id, m.label, m.active, m.available, m.status, m.reason, m.format, m.kind]));
+    if (box.dataset.signature === sig && box.dataset.busy === String(state.modelSwitching)) return;
+    box.dataset.signature = sig; box.dataset.busy = String(state.modelSwitching);
+    box.replaceChildren();
+    for (const m of models) {
+      if (m.kind === 'unsupported') continue;
+      const active = m.active === true;
+      const supported = m.available === true && m.selectable === true;
+      const busy = active && ['starting', 'stopping'].includes(m.status);
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = `model-choice kind-${m.kind}${active ? ' active' : ''}${supported ? '' : ' unavailable'}${busy ? ' busy' : ''}`;
+      b.dataset.modelId = m.id; b.disabled = active || !supported || state.modelSwitching || state.actionPending;
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      b.title = supported ? (active ? `当前模型：${m.label}` : `切换到 ${m.label}；会先停止当前模型`) : `${m.label}：${m.reason || '当前不可用'}`;
+      const glyph = document.createElement('span'); glyph.className = 'model-glyph'; glyph.textContent = m.kind === 'fermion' ? 'N2' : m.kind === 'llama' ? 'L6' : '—';
+      const copy = document.createElement('span'); copy.className = 'model-choice-copy';
+      const name = document.createElement('strong'); name.textContent = m.label;
+      const detail = document.createElement('small'); detail.textContent = supported ? `${m.backend || m.kind} · ${m.format || ''}`.replace(/\s·\s$/, '') : (m.reason || '当前不可用');
+      copy.append(name, detail);
+      const st = document.createElement('span'); st.className = 'model-choice-state'; const dot = document.createElement('i'); const stateLabel = document.createElement('span'); stateLabel.className = 'model-state-label'; stateLabel.textContent = active ? (MODEL_STATUS_TEXT[m.status] || m.status) : supported ? '可切换' : m.kind === 'unsupported' ? '已发现' : '不可用'; st.append(dot, stateLabel);
+      b.append(glyph, copy, st);
+      if (supported && !active) b.addEventListener('click', () => switchModel(m.id, m.label));
+      box.append(b);
+    }
+    const activeModel = models.find((m) => m.active); const runnable = models.filter((m) => m.kind !== 'unsupported'); const extraModels = models.filter((m) => m.kind === 'unsupported');
+    $('activeModelHint').textContent = activeModel ? `当前：${activeModel.label} · ${runnable.length} 个可运行模型` : '模型库不可用';
+    $('modelDiscoveredHint').textContent = extraModels.length ? `仅发现、尚未适配启动器：${extraModels.map((m) => `${m.label}（${m.format}）`).join(' · ')}` : '';
+  }
+
+  function applyProfileUI(s) {
+    const c = s.config || {}; const ui = c.ui || {}; const fermion = c.kind === 'fermion';
+    if (ui.eyebrow) $('heroKicker').textContent = ui.eyebrow;
+    $('heroFlavor').innerHTML = fermion ? 'NEUTRINO-2 <span>/</span> 4.8GB' : 'LOYAL <span>/</span> 6GB';
+    if (ui.titleHtml) $('heroTitle').innerHTML = ui.titleHtml;
+    if (ui.description) $('heroDesc').textContent = ui.description;
+    if (Array.isArray(ui.chips)) { const wrap = $('heroChips'); wrap.replaceChildren(); for (const label of ui.chips) { const span = document.createElement('span'); span.className = 'chip'; span.textContent = label; wrap.append(span); } }
+    const scalarFields = ['gpuLayersField', 'flashField', 'parallelField', 'threadsField'];
+    for (const id of scalarFields) $(id).classList.toggle('hidden', fermion);
+    $('effortField').classList.toggle('hidden', !fermion);
+    $('samplingBlock').classList.toggle('hidden', fermion);
+    $('diskModeBlock').classList.toggle('hidden', fermion);
+    $('setCtx').innerHTML = fermion
+      ? '<option value="8192">8,192 tokens · 轻量</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens · 推荐</option><option value="65536">65,536 tokens · 4-bit KV</option><option value="131072">131,072 tokens · 完整原生窗口（需足够显存）</option>'
+      : ORIGINAL_OPTIONS.ctx;
+    $('setGpuLayers').innerHTML = ORIGINAL_OPTIONS.layers;
+    $('cacheLabel').innerHTML = fermion ? 'KV 缓存模式 <small>--kv · Fermion-KV</small>' : 'KV 缓存精度 <small>cache-type</small>';
+    $('setCache').innerHTML = fermion
+      ? '<option value="auto">auto · 按上下文与显存自动选择</option><option value="compact">compact · 4-bit 压缩，偏省显存</option><option value="balanced">balanced · 4-bit 均衡</option><option value="fp16">fp16 · 不压缩的 BF16/FP16 缓存</option><option value="fkv5">fkv5 · 实验性超小缓存（SM80+）</option>'
+      : ORIGINAL_OPTIONS.cache;
+    $('settingsSubtitle').textContent = fermion
+      ? 'Neutrino-2 · Fermion 运行时专属配置（上下文、KV 压缩与思考力度）；不适用 llama.cpp 的显存分层或磁盘卸载参数。'
+      : `Loyal · llama.cpp 专属配置（GPU 分层、KV 精度、磁盘按需、采样）；只影响当前模型，切换回来会恢复已保存的值。`;
+    document.getElementById('settings').dataset.kind = c.kind || 'llama';
+  }
+  async function switchModel(id, label) {
+    if (state.modelSwitching || state.actionPending || !state.online || id === state.modelId) return;
+    const running = ['running', 'starting'].includes(state.status?.engine?.status);
+    if (running && !window.confirm(`切换到 ${label} 需要先停止当前模型，正在处理的请求会中断。继续吗？`)) return;
+    state.modelSwitching = true; state.waitingForReady = false;
+    if (state.status) { state.status.engine = { ...state.status.engine, status: 'stopping' }; renderModels(state.status); applyStatus(state.status); }
+    try {
+      await admin('/api/models/select', { method: 'POST', body: { id }, signal: AbortSignal.timeout(40000) });
+      state.settingsLoaded = false; state.settingsDirty = false; state.modelId = null;
+      await refreshStatus();
+      toast(`已切换到 ${label}。参数与界面已按该模型的后端适配，点击「启动模型」加载。`, 'success', 5000);
+    } catch (err) {
+      toast(`切换模型失败：${err.message}`, 'error', 6000);
+    } finally {
+      state.modelSwitching = false; await refreshStatus();
+    }
+  }
+
   function applyStatus(s) {
     state.status = s;
     setConnection(true);
     renderPower(s);
+    const modelChanged = state.modelId !== s.activeModel;
+    state.modelId = s.activeModel;
+    if (modelChanged) { applyProfileUI(s); state.settingsLoaded = false; state.settingsDirty = false; }
+    renderModels(s);
     const e = s.engine;
     const ui = STATE_UI[e.status] || STATE_UI.stopped;
     const sleeping = e.status === 'running' && e.sleeping === true;
@@ -178,11 +262,11 @@
     }
     const toggle = $('btnToggle');
     toggle.className = `btn ${ui.btnClass}`;
-    toggle.disabled = ui.disabled || state.actionPending || !state.online;
+    toggle.disabled = ui.disabled || state.actionPending || state.modelSwitching || !state.online;
     $('toggleLabel').textContent = state.actionPending && ['stopped', 'error'].includes(e.status) ? '正在启动…' : sleeping ? '停止引擎' : ui.button;
     const restart = $('btnRestart');
-    restart.disabled = state.actionPending || ['starting', 'stopping', 'stopped'].includes(e.status);
-    $('btnSelfTest').disabled = state.actionPending || e.status !== 'running';
+    restart.disabled = state.actionPending || state.modelSwitching || ['starting', 'stopping', 'stopped'].includes(e.status);
+    $('btnSelfTest').disabled = state.actionPending || state.modelSwitching || e.status !== 'running';
     $('btnUnloadNow').disabled = state.actionPending || !state.online || !['running', 'starting'].includes(e.status);
     const errorBox = $('heroError');
     if (e.status === 'error' && e.lastError) {
@@ -205,7 +289,7 @@
     if (!state.settingsLoaded || !state.settingsDirty && !$('settingsForm').contains(document.activeElement)) populateSettings(s);
     if (state.waitingForReady && e.status === 'running') {
       state.waitingForReady = false;
-      toast('Loyal 模型已就绪，可以开始推理。');
+      toast(`${s.config.label || 'Loyal'} 模型已就绪，可以开始推理。`);
     } else if (state.waitingForReady && ['error', 'stopped'].includes(e.status)) {
       state.waitingForReady = false;
     }
@@ -288,7 +372,7 @@
       if (action === 'stop') state.waitingForReady = false;
       await admin(`/api/engine/${action}`, { method: 'POST', body: {}, signal: AbortSignal.timeout(35000) });
       if (action === 'stop') toast('模型已停止，显存已释放。', 'info');
-      else if (action === 'start') toast('正在加载 Loyal 模型，首次加载可能需要几十秒。', 'info');
+      else if (action === 'start') toast(`正在加载 ${state.status?.config?.label || 'Loyal'} 模型，首次加载可能需要几十秒。`, 'info');
       else toast('模型正在重启…', 'info');
     } catch (err) {
       state.waitingForReady = false;
@@ -302,7 +386,7 @@
   $('btnToggle').addEventListener('click', () => {
     const status = state.status?.engine.status;
     if (status === 'running') {
-      if (!window.confirm('停止 Loyal 模型？正在处理的 API 请求会中断，面板仍会保持在线。')) return;
+      if (!window.confirm(`停止 ${state.status?.config?.label || 'Loyal'} 模型？正在处理的 API 请求会中断，面板仍会保持在线。`)) return;
       engineAction('stop');
     } else if (status === 'stopped' || status === 'error') {
       engineAction('start');
@@ -310,7 +394,7 @@
   });
   $('btnRestart').addEventListener('click', () => {
     const status = state.status?.engine.status;
-    if (status === 'running' && !window.confirm('重启 Loyal 模型？推理服务会短暂中断。')) return;
+    if (status === 'running' && !window.confirm(`重启 ${state.status?.config?.label || 'Loyal'} 模型？推理服务会暂时中断。`)) return;
     engineAction(status === 'stopped' || status === 'error' ? 'start' : 'restart');
   });
   $('btnKeepAwake').addEventListener('click', async () => {
@@ -601,11 +685,16 @@ print(resp.choices[0].message.content)`,
     return values;
   }
   function recommended() {
-    const cpu = state.status?.system?.cpuCount || 4;
-    return { ctxSize: 8192, gpuLayers: 0, flashAttn: 'auto', parallel: 1, threads: Math.max(2, Math.min(8, Math.floor(cpu / 2))), cacheType: 'f16', autoStart: false, diskMode: false, sleepIdleSeconds: 120, ...OFFICIAL_SAMPLING };
+    return state.status?.config?.recommended || {};
   }
   function populateSettings(s) {
     const e = s.config.engine;
+    const fermion = s.config.kind === 'fermion';
+    if (fermion) {
+      setSelect($('setCtx'), e.ctxSize); setSelect($('setCache'), e.kvMode || 'auto'); setSelect($('setEffort'), e.reasoningEffort || 'medium');
+      $('setAutoStart').checked = Boolean(s.config.autoStartEngine);
+      state.settingsDirty = false; state.settingsLoaded = true; $('settingsHint').textContent = ''; return;
+    }
     setSelect($('setCtx'), e.ctxSize); setSelect($('setGpuLayers'), e.gpuLayers); setSelect($('setFlash'), e.flashAttn);
     setSelect($('setParallel'), e.parallel); setSelect($('setCache'), e.cacheTypeK === e.cacheTypeV ? e.cacheTypeK : 'f16');
     $('setThreads').value = e.threads; $('setThreads').max = Math.max(1, s.system?.cpuCount || 64);
@@ -624,10 +713,14 @@ print(resp.choices[0].message.content)`,
   });
   $('btnResetSettings').addEventListener('click', () => {
     const r = recommended();
-    setSelect($('setCtx'), r.ctxSize); setSelect($('setGpuLayers'), r.gpuLayers); setSelect($('setFlash'), r.flashAttn); setSelect($('setParallel'), r.parallel); setSelect($('setCache'), r.cacheType); $('setThreads').value = r.threads; $('setAutoStart').checked = r.autoStart;
+    if (state.status?.config?.kind === 'fermion') {
+      setSelect($('setCtx'), r.ctxSize); setSelect($('setCache'), r.kvMode); setSelect($('setEffort'), r.reasoningEffort); $('setAutoStart').checked = r.autoStartEngine;
+      state.settingsDirty = true; $('settingsHint').textContent = '已填入 Neutrino-2 推荐值（32K 上下文 / auto KV / medium 思考），点击“保存设置”生效'; return;
+    }
+    setSelect($('setCtx'), r.ctxSize); setSelect($('setGpuLayers'), r.gpuLayers); setSelect($('setFlash'), r.flashAttn); setSelect($('setParallel'), r.parallel); setSelect($('setCache'), r.cacheTypeK); $('setThreads').value = r.threads; $('setAutoStart').checked = r.autoStartEngine;
     $('setDiskMode').checked = r.diskMode; setSelect($('setSleepIdle'), r.sleepIdleSeconds); renderDiskModeState(r.diskMode, false);
     fillSampling(r);
-    state.settingsDirty = true; $('settingsHint').textContent = '已填入通用初始值，请按本机显存与运行时能力调整后保存';
+    state.settingsDirty = true; $('settingsHint').textContent = '已填入 Loyal 推荐值，点击“保存设置”生效';
   });
   $('btnSamplingDefaults').addEventListener('click', () => {
     fillSampling(OFFICIAL_SAMPLING);
@@ -636,6 +729,16 @@ print(resp.choices[0].message.content)`,
   $('settingsForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const cpuMax = Math.max(1, state.status?.system?.cpuCount || 64);
+    if (state.status?.config?.kind === 'fermion') {
+      const patch = { autoStartEngine: $('setAutoStart').checked, engine: { ctxSize: Number($('setCtx').value), kvMode: $('setCache').value, reasoningEffort: $('setEffort').value } };
+      const btn = $('btnSaveSettings'); btn.disabled = true;
+      try {
+        const data = await admin('/api/config', { method: 'PUT', body: patch });
+        state.settingsDirty = false; $('settingsHint').textContent = data.requiresRestart ? '已保存 · 重启 Neutrino-2 后生效' : '已保存并生效';
+        toast(data.requiresRestart ? 'Neutrino-2 设置已保存。模型正在运行，请点击“重启”应用新参数。' : '设置已保存。', 'success', 4500); await refreshStatus();
+      } catch (err) { toast(err.message, 'error', 5000); } finally { btn.disabled = false; }
+      return;
+    }
     const threads = Number($('setThreads').value);
     if (!Number.isInteger(threads) || threads < 1 || threads > cpuMax) { toast(`CPU 线程数需为 1–${cpuMax} 的整数。`, 'error'); $('setThreads').focus(); return; }
     let sampling;
@@ -660,7 +763,7 @@ print(resp.choices[0].message.content)`,
     const dialog = $('testDialog');
     if (!dialog.open) dialog.showModal();
     $('btnTestAgain').disabled = true;
-    $('testBody').innerHTML = '<div class="test-loading"><span class="spinner"></span><span>正在通过本地 API 网关请求 Loyal 生成回复，思考模式已禁用以便快速返回…</span></div>';
+    $('testBody').innerHTML = `<div class="test-loading"><span class="spinner"></span><span>正在通过本地 API 网关请求 ${esc(state.status?.config?.label || '当前模型')} 生成回复，以便快速验证完整链路…</span></div>`;
     $('testSummary').textContent = '正在检查本地推理链路…';
     try {
       const result = await admin('/api/selftest', { method: 'POST', body: {}, signal: AbortSignal.timeout(135000) });

@@ -11,6 +11,7 @@ const { promisify } = require('node:util');
 const { DIRS, ensureDirs, loadConfig, saveConfig, applyPanelUpdate, writeJsonAtomic, readJsonFile } = require('./config.cjs');
 const { KeyStore } = require('./keys.cjs');
 const { EngineManager, isPidAlive, readTail } = require('./engine.cjs');
+const { ModelRegistry } = require('./model-registry.cjs');
 const { AwakeKeeper } = require('./awake.cjs');
 const { streamLogFile } = require('./logstream.cjs');
 const { anthropicToOpenAI, openAIToAnthropic, AnthropicStreamSession, anthropicErrorBody, estimateInputTokens } = require('./anthropic.cjs');
@@ -23,18 +24,54 @@ const internalFile = path.join(DIRS.data, 'internal.json');
 const gatewayLogFile = path.join(DIRS.logs, 'gateway.log');
 const apiLogFile = path.join(DIRS.logs, 'api.log');
 const MAX_BODY = 32 * 1024 * 1024;
+const LLAMA_RECOMMENDED = Object.freeze({
+  ctxSize: 8192, gpuLayers: 0, flashAttn: 'auto', parallel: 1, threads: 4, threadsBatch: 4,
+  cacheTypeK: 'f16', cacheTypeV: 'f16', autoStartEngine: false, diskMode: false, sleepIdleSeconds: 120,
+  temperature: 1.0, topP: 0.95, topK: 20, minP: 0, presencePenalty: 1.5,
+});
 
 ensureDirs();
-let config = loadConfig();
+const bootstrapConfig = loadConfig();
+const registry = new ModelRegistry({ legacyConfig: bootstrapConfig });
+let config = { ...registry.active(), panelPort: bootstrapConfig.panelPort, apiPort: bootstrapConfig.apiPort };
 const keyStore = new KeyStore();
 ensureInternalKey();
-const engine = new EngineManager({ getConfig: () => config, runtimeFile, logsDir: DIRS.logs, internalKey: internalKey() });
+const engine = new EngineManager({ getConfig: () => registry.active(), runtimeFile, logsDir: DIRS.logs, internalKey: internalKey() });
 const awake = new AwakeKeeper();
 const processStartedAt = Date.now();
 let totalApiRequests = 0;
 let lastApiRequest = null;
 let shuttingDown = false;
 let originalRuntime = {};
+// API-level fallback telemetry for runtimes (Neutrino-2/Fermion) that do not
+// emit llama.cpp token logs. Counts streamed output deltas; no prompt/content retained.
+let liveInfer = { active: false, model: null, stream: false, startedAt: null, firstTokenAt: null, finishedAt: null, chunks: 0, chars: 0, bytes: 0, usageTokens: null, rate: 0, tokens: 0, durationMs: null };
+function beginInfer(model, stream) { liveInfer = { active: true, model, stream, startedAt: Date.now(), firstTokenAt: null, finishedAt: null, chunks: 0, chars: 0, bytes: 0, usageTokens: null, rate: 0, tokens: 0, durationMs: null }; }
+function noteInfer(chunk, stream, decoder) {
+  if (!liveInfer.active) return;
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+  liveInfer.chunks++; liveInfer.bytes += buf.length; const now = Date.now();
+  try {
+    const text = decoder ? decoder.decode(buf, { stream: true }) : buf.toString('utf8');
+    if (stream) {
+      for (const line of text.split(/\r?\n/)) {
+        if (!line.startsWith('data:')) continue; const raw = line.slice(5).trim(); if (!raw || raw === '[DONE]') continue;
+        let obj; try { obj = JSON.parse(raw); } catch { continue; }
+        const usage = obj.usage; if (usage && Number.isFinite(Number(usage.completion_tokens))) liveInfer.usageTokens = Number(usage.completion_tokens);
+        for (const choice of obj.choices || []) { const d = choice.delta || {}; const pieces = [d.content, d.reasoning_content, d.reasoning]; for (const c of d.tool_calls || []) pieces.push(c.function?.arguments); for (const p of pieces) if (typeof p === 'string' && p) { liveInfer.chars += p.length; liveInfer.tokens = Math.max(1, Math.ceil(liveInfer.chars / 4)); if (!liveInfer.firstTokenAt) liveInfer.firstTokenAt = now; } }
+      }
+    }
+  } catch { /* telemetry must never affect inference */ }
+  if (liveInfer.firstTokenAt) liveInfer.rate = liveInfer.tokens / Math.max(0.05, (now - liveInfer.firstTokenAt) / 1000);
+}
+function finishInfer() {
+  if (!liveInfer.active) return;
+  liveInfer.active = false; liveInfer.finishedAt = Date.now();
+  if (liveInfer.usageTokens !== null) liveInfer.tokens = liveInfer.usageTokens;
+  const span = Math.max(0.001, ((liveInfer.firstTokenAt || liveInfer.startedAt) ? (liveInfer.finishedAt - liveInfer.startedAt) / 1000 : 0));
+  liveInfer.durationMs = liveInfer.finishedAt - liveInfer.startedAt;
+  if (liveInfer.tokens && liveInfer.firstTokenAt) liveInfer.rate = liveInfer.tokens / Math.max(0.05, (liveInfer.finishedAt - liveInfer.firstTokenAt) / 1000);
+}
 
 function ensureInternalKey() {
   try {
@@ -164,7 +201,14 @@ function cpuUsagePercent() {
 
 async function buildStatus() {
   const info = engine.info();
-  if (info.status === 'running') {
+  const active = registry.active();
+  if (info.status === 'running' && active.kind === 'fermion') {
+    info.sleeping = false;
+    try {
+      const h = await fetch(`http://127.0.0.1:${active.enginePort}/health`, { headers: { Authorization: `Bearer ${internalKey()}` }, signal: AbortSignal.timeout(1000) }).then((r) => r.ok ? r.json() : null);
+      if (h) info.runtime = { ...(info.runtime || {}), maxSeq: Number(h.max_seq) || info.runtime?.maxSeq || null, kvLabel: h.kv_label || info.runtime?.kvLabel || null, kvMb: h.kv_mb ?? null, effort: h.effort || null, backend: h.backend || null, version: h.version || null, lastDecodeTps: Number.isFinite(Number(h.last_decode_tok_s)) ? Number(h.last_decode_tok_s) : null, residentGb: h.resident_gb ?? null, parallel: h.parallel || null, spec: h.spec_label || null };
+    } catch { /* keep last readiness snapshot */ }
+  } else if (info.status === 'running' && active.kind !== 'fermion') {
     try {
       const props = await fetch(`http://127.0.0.1:${config.enginePort}/props`, { headers: { Authorization: `Bearer ${internalKey()}` }, signal: AbortSignal.timeout(1000) }).then((r) => r.ok ? r.json() : null);
       info.sleeping = props?.is_sleeping === true;
@@ -180,11 +224,15 @@ async function buildStatus() {
       logFile: undefined,
       uptimeMs: info.status === 'running' && info.readyAt ? Date.now() - info.readyAt : null,
     },
+    activeModel: active.id,
     config: {
       panelPort: config.panelPort, apiPort: config.apiPort, enginePort: config.enginePort,
-      modelPath: config.modelPath, modelAlias: config.modelAlias, autoStartEngine: config.autoStartEngine, engine: config.engine,
-      modelExists: fs.existsSync(config.modelPath), runtimeExists: fs.existsSync(config.serverExe),
+      modelPath: active.modelPath, modelAlias: active.modelAlias, autoStartEngine: active.autoStartEngine, engine: active.engine,
+      modelExists: fs.existsSync(active.kind === 'fermion' ? (active.weightsFile || active.modelPath) : active.modelPath), runtimeExists: fs.existsSync(active.serverExe),
+      kind: active.kind, label: active.label, vendor: active.vendor, format: active.format, params: active.params, sizeBytes: active.sizeBytes, nativeContext: active.nativeContext, ui: active.ui,
+      recommended: active.kind === 'fermion' ? { ctxSize: 32768, kvMode: 'auto', reasoningEffort: 'medium', autoStartEngine: false } : { ...LLAMA_RECOMMENDED },
     },
+    models: registry.catalog(info),
     endpoints: {
       panel: `http://127.0.0.1:${config.panelPort}`,
       apiBase: `http://127.0.0.1:${config.apiPort}/v1`,
@@ -198,6 +246,7 @@ async function buildStatus() {
       memoryTotal: os.totalmem(), memoryFree: os.freemem(), gatewayPid: process.pid,
     },
     stats: { apiRequests: totalApiRequests, lastRequest: lastApiRequest },
+    live: (() => { const x = { ...liveInfer }; if (x.active && x.firstTokenAt) x.rate = x.tokens / Math.max(0.05, (Date.now() - x.firstTokenAt) / 1000); return x; })(),
     power: awake.info(),
   };
 }
@@ -247,15 +296,29 @@ async function handleAdmin(req, res, url) {
   if (route.startsWith('/api/') && !['GET', 'HEAD'].includes(method)) requireAdminHeader(req);
 
   if (route === '/api/status' && method === 'GET') return sendJson(res, 200, await buildStatus());
+  if (route === '/api/models' && method === 'GET') return sendJson(res, 200, { activeModel: registry.activeModel, models: registry.catalog(engine.info()) });
+  if (route === '/api/models/select' && method === 'POST') {
+    const body = await readJsonBody(req, 4096);
+    const id = typeof body.id === 'string' ? body.id : '';
+    if (!id) throw httpError(400, '缺少模型 id', 'invalid_request');
+    if (id === registry.activeModel) return sendJson(res, 200, { ok: true, activeModel: id, alreadyActive: true, engine: engine.info() });
+    if (!registry.get(id)) throw httpError(404, '未知模型：' + id, 'model_not_found');
+    const avail = registry.availability(registry.get(id)); if (!avail.available) throw httpError(409, avail.reason, 'model_unavailable');
+    if (['running', 'starting', 'stopping'].includes(engine.status)) await engine.stop();
+    const selected = registry.select(id);
+    config = { ...selected, panelPort: bootstrapConfig.panelPort, apiPort: bootstrapConfig.apiPort };
+    logGateway(`model selected ${id} kind=${selected.kind}`);
+    return sendJson(res, 202, { ok: true, activeModel: id, engine: engine.info(), config: selected });
+  }
   if (route === '/api/config' && method === 'PUT') {
     const patch = await readJsonBody(req, 64 * 1024);
-    const before = config;
-    const next = applyPanelUpdate(config, patch);
-    saveConfig(next);
-    config = next;
-    const engineChanged = JSON.stringify(before.engine) !== JSON.stringify(next.engine) || before.autoStartEngine !== next.autoStartEngine;
+    const before = registry.active();
+    const beforeSnapshot = JSON.stringify({ engine: before.engine, autoStartEngine: before.autoStartEngine });
+    const next = registry.updateActive(patch);
+    config = { ...next, panelPort: bootstrapConfig.panelPort, apiPort: bootstrapConfig.apiPort };
+    const engineChanged = JSON.stringify({ engine: next.engine, autoStartEngine: next.autoStartEngine }) !== beforeSnapshot;
     const running = ['running', 'starting'].includes(engine.status);
-    return sendJson(res, 200, { ok: true, config: next, requiresRestart: engineChanged && running });
+    return sendJson(res, 200, { ok: true, config: { ...next, panelPort: config.panelPort, apiPort: config.apiPort }, requiresRestart: engineChanged && running });
   }
   if (route === '/api/power/keep-awake' && method === 'POST') {
     const body = await readJsonBody(req, 4096);
@@ -360,7 +423,8 @@ async function runSelfTest() {
   const started = Date.now();
   steps.push({ name: '控制面板', ok: true, detail: `网关运行中 · Node ${process.version}` });
   const active = engine.status === 'running';
-  steps.push({ name: '推理引擎', ok: active, detail: active ? `llama-server PID ${engine.pid || '外部'}` : `当前状态：${engine.status}` });
+  const runLabel = registry.active().kind === 'fermion' ? 'Fermion · Neutrino-2' : 'llama-server';
+  steps.push({ name: '推理引擎', ok: active, detail: active ? `${runLabel} PID ${engine.pid || '外部'}` : `当前状态：${engine.status}` });
   if (!active) return { ok: false, totalMs: Date.now() - started, steps, reply: null };
   const key = keyStore.keys[0]?.secret;
   if (!key) {
@@ -383,7 +447,7 @@ async function runSelfTest() {
     const t0 = Date.now();
     const r = await fetch(`${apiRoot}/v1/chat/completions`, {
       method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: config.modelAlias, messages: [{ role: 'user', content: '请只回复：LOYAL_OK' }], max_tokens: 32, temperature: 0, chat_template_kwargs: { enable_thinking: false } }),
+      body: JSON.stringify({ model: config.modelAlias, messages: [{ role: 'user', content: 'Reply with exactly: OK' }], max_tokens: 32, temperature: 0, ...(registry.active().kind === 'llama' ? { chat_template_kwargs: { enable_thinking: false } } : { reasoning_effort: 'none' }) }),
       signal: AbortSignal.timeout(120000),
     });
     const data = await r.json();
@@ -463,7 +527,7 @@ function trackApi(req, res, pathname, context) {
     const entry = {
       time: new Date().toISOString(), key: context.key || null, keyId: context.keyId || null,
       method: req.method, path: pathname, status: res.statusCode, durationMs: Date.now() - t0,
-      stream: context.stream === true, bytes: Number(res.getHeader('content-length') || 0),
+      stream: context.stream === true, bytes: Number(res.getHeader('content-length') || 0), model: registry.activeModel,
     };
     logApi(entry);
   };
@@ -490,6 +554,8 @@ async function handleOpenAIProxy(req, res, url, record) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw httpError(400, '请求体必须是 JSON 对象', 'invalid_request');
     payload.model = config.modelAlias;
     record.stream = payload.stream === true;
+    record.inferredModel = config.modelAlias;
+    if (registry.active().kind === 'fermion') beginInfer(config.modelAlias, record.stream);
     await proxyRaw(req, res, pathname, Buffer.from(JSON.stringify(payload)), record);
     return undefined;
   }
@@ -517,13 +583,16 @@ function proxyRaw(req, res, pathname, bodyBuffer, record, onHeaders) {
         if (upstreamRes.headers['content-length']) outHeaders['Content-Length'] = upstreamRes.headers['content-length'];
         if (upstreamRes.headers['transfer-encoding'] && !outHeaders['Content-Length']) outHeaders['Transfer-Encoding'] = upstreamRes.headers['transfer-encoding'];
         res.writeHead(upstreamRes.statusCode, outHeaders);
+        const decoder = record?.stream ? new TextDecoder() : null;
+        upstreamRes.on('data', (chunk) => { if (record?.inferredModel) noteInfer(chunk, record.stream === true, decoder); });
         upstreamRes.pipe(res);
       }
-      upstreamRes.on('end', finish);
-      upstreamRes.on('error', finish);
+      upstreamRes.on('end', () => { if (record?.inferredModel) finishInfer(); finish(); });
+      upstreamRes.on('error', () => { if (record?.inferredModel) finishInfer(); finish(); });
       upstreamRes.on('aborted', finish);
     });
     upstreamReq.on('error', (err) => {
+      if (record?.inferredModel) finishInfer();
       if (onHeaders) {
         if (!settled) { settled = true; onHeaders({ error: err }); resolve(); }
       } else if (!res.headersSent) {
@@ -635,7 +704,7 @@ const apiServer = http.createServer((req, res) => {
     return sendJson(res, ready ? 200 : 503, { status: ready ? 'ok' : engine.status === 'starting' ? 'loading_model' : engine.status === 'stopped' ? 'engine_stopped' : 'error', model: config.modelAlias, engine: engine.status });
   }
   if (req.method === 'GET' && pathname === '/') {
-    return sendJson(res, 200, { name: 'Loyal Local API', version: VERSION, api_base: `/v1`, model: config.modelAlias, auth: 'Bearer token (see Loyal 控制台 → API 接入)', health: '/health' });
+    return sendJson(res, 200, { name: 'Loyal Local API', version: VERSION, api_base: `/v1`, model: config.modelAlias, active_model: registry.activeModel, auth: 'Bearer token (see Loyal 控制台 → API 接入)', health: '/health' });
   }
   const isAnthropic = pathname === '/v1/messages' || pathname === '/v1/messages/count_tokens';
   const token = apiToken(req, isAnthropic);
@@ -653,11 +722,12 @@ const apiServer = http.createServer((req, res) => {
       return sendJson(res, ready ? 200 : 503, { status: ready ? 'ok' : engine.status, model: config.modelAlias });
     }
     if (pathname === '/v1/responses') {
-      return openaiError(res, 501, '本网关暂未实现 OpenAI Responses API；请选择 OpenAI Chat Completions 兼容模式（Base URL: /v1，模型: loyal）。', 'invalid_request_error', 'not_implemented');
+      return openaiError(res, 501, `本网关暂未实现 OpenAI Responses API；请选择 OpenAI Chat Completions 兼容模式（Base URL: /v1，模型: ${config.modelAlias}）。`, 'invalid_request_error', 'not_implemented');
     }
     if (engine.status !== 'running') {
       const status = engine.status === 'starting' ? 503 : 503;
-      const msg = engine.status === 'starting' ? 'Loyal 模型正在加载，请稍候重试。' : engine.status === 'stopping' ? 'Loyal 模型正在停止，请稍候。' : 'Loyal 模型未运行，请先在控制台点击“启动模型”。';
+      const modelName = registry.active().label || 'Loyal 模型';
+      const msg = engine.status === 'starting' ? `${modelName} 正在加载，请稍候重试。` : engine.status === 'stopping' ? `${modelName} 正在停止，请稍候。` : `${modelName} 未运行，请先在控制台点击“启动模型”。`;
       if (isAnthropic) return anthropicError(res, status, msg, 'api_error');
       return openaiError(res, status, msg, 'service_unavailable', 'engine_' + engine.status);
     }

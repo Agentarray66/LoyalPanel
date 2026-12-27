@@ -73,13 +73,16 @@ async function stopAll() {
   }
   const after = readJsonFile(runtimeFile, {}) || {};
   const enginePid = before.enginePid || after.enginePid;
+  const managedImage = (pid, kind) => {
+    const image = tasklistImage(pid);
+    return Boolean(image && (/^llama-server(\.exe)?$/i.test(image) || (kind === 'fermion' && /^python(\.exe)?$/i.test(image))));
+  };
   if (Number.isInteger(enginePid) && isPidAlive(enginePid)) {
-    const image = tasklistImage(enginePid);
-    if (image && /^llama-server(\.exe)?$/i.test(image)) killTree(enginePid);
+    if (managedImage(enginePid, before.engineKind || after.engineKind)) killTree(enginePid);
   }
   await sleep(300);
   const stillGateway = Number.isInteger(gwPid) && isPidAlive(gwPid);
-  const stillEngine = Number.isInteger(enginePid) && isPidAlive(enginePid) && /^llama-server(\.exe)?$/i.test(tasklistImage(enginePid) || '');
+  const stillEngine = Number.isInteger(enginePid) && isPidAlive(enginePid) && managedImage(enginePid, before.engineKind || after.engineKind);
   if (stillGateway || stillEngine) {
     console.error('部分进程未能停止：' + [stillGateway && `控制台 ${gwPid}`, stillEngine && `引擎 ${enginePid}`].filter(Boolean).join('、'));
     process.exitCode = 1;

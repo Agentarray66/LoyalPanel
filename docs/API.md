@@ -214,6 +214,8 @@ Anthropic 路由：
 |---|---|
 | `GET /api/ping` | 轻量存活探测，返回 app/version/pid |
 | `GET /api/status` | 引擎状态/PID/运行时长、配置、GPU、系统资源、API 统计，以及 `power` 保持唤醒状态（`enabled/active/pid/since/supported/lastError`） |
+| `GET /api/models` | 本机模型目录：可运行的后端条目、当前活动模型、可用性、状态，以及仅发现但尚未适配的目录 |
+| `POST /api/models/select` | 请求体 `{"id":"loyal"}` 或 `{"id":"neutrino-2"}`。未知/未适配模型返回404/409；运行或加载中的旧模型会先安全停止，再切换活动模型；不自动启动新模型 |
 | `POST /api/engine/start` | 启动推理进程，异步进入 `starting`，预热完变 `running` |
 | `POST /api/engine/stop` | 结束推理进程并等待释放显存，变 `stopped` |
 | `POST /api/engine/restart` | 停止后重新启动 |
@@ -225,12 +227,12 @@ Anthropic 路由：
 | `POST /api/keys/{id}/reveal` | 取回指定密钥明文 |
 | `POST /api/keys/{id}/rotate` | 轮换，旧密钥立即失效 |
 | `DELETE /api/keys/{id}` | 撤销；最后一个密钥禁止删除（`409 last_key`） |
-| `PUT /api/config` | 保存 `autoStartEngine` 与 `engine` 中 ctx/gpuLayers/flashAttn/threads/threadsBatch/parallel/cacheTypeK/cacheTypeV，采样参数 temperature/topP/topK/minP/presencePenalty，以及磁盘按需开关 diskMode 与空闲卸载秒数 sleepIdleSeconds；未知字段、越界值或类型错误返回 400。响应 `requiresRestart` 指示是否需重启 |
+| `PUT /api/config` | 仅更新当前活动后端的配置并持久化。llama：`autoStartEngine` 与 `engine` 中 ctxSize/gpuLayers/flashAttn/threads/threadsBatch/parallel/cacheTypeK/cacheTypeV，采样参数 temperature/topP/topK/minP/presencePenalty，以及磁盘按需开关 diskMode 与空闲卸载秒数 sleepIdleSeconds。Fermion：`autoStartEngine` 与 `engine` 中 ctxSize、kvMode（auto/compact/balanced/fp16/fkv5）、reasoningEffort（none/low/medium/high/xhigh）；不支持的字段、越界值或类型错误返回400。响应 `requiresRestart` 指示是否需重启 |
 | `POST /api/power/keep-awake` | 请求体 `{"enabled":true\|false}`。运行时阻止/恢复系统空闲休眠与熄屏，不需要重启模型；`enabled` 非布尔值返回400，非Windows返回501。成功返回 `{ok:true,power:{enabled,active,pid,since,...}}`；状态不写入 `config.json`，控制台重启后关闭，辅助进程随网关退出自动释放 |
 | `POST /api/selftest` | 通过本机公开 API 验证鉴权、模型列表与一次真实对话（关闭思考） |
 | `POST /api/shutdown` | 停止引擎与网关；之后可用 `start.cmd` 重启 |
 
-管理 API 修改配置只允许安全子集；端口、模型路径等仅能改 [`../data/config.json`](../data/config.json) 后重启。管理接口的 `x-loyal-client` 是防跨站误触发的简单头，不是多用户鉴权；本工具假设 Windows 单用户本机使用。
+管理 API 修改配置只允许安全子集；端口、模型路径等仅能改本机 `data/config.json` / `data/models.json` 后重启。每个模型保留自己的设置；API 网关路径与密钥不变，但上游请求的 model 会重写为当前活动模型别名。管理接口的 `x-loyal-client` 是防跨站误触发的简单头，不是多用户鉴权；本工具假设 Windows 单用户本机使用。
 
 ### 实时脉冲（主控制台内嵌）
 

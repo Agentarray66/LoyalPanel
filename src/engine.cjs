@@ -69,12 +69,15 @@ class EngineManager extends EventEmitter {
     this.lastExit = null;
     this._intentional = false;
     this._runToken = 0;
+    this.runtimeInfo = null;
   }
 
   info() {
+    const c = this.getConfig ? this.getConfig() : {};
     return {
+      modelId: c.id || 'loyal', kind: c.kind || 'llama', label: c.label || c.modelAlias || 'Loyal',
       status: this.status, pid: this.pid, adopted: this.adopted, startedAt: this.startedAt, readyAt: this.readyAt,
-      lastError: this.lastError, lastExit: this.lastExit, logFile: this.logFile,
+      lastError: this.lastError, lastExit: this.lastExit, logFile: this.logFile, runtime: this.runtimeInfo || null,
     };
   }
 
@@ -98,6 +101,18 @@ class EngineManager extends EventEmitter {
   }
 
   buildArgs(config = this.getConfig()) {
+    if (config.kind === 'fermion') {
+      const e = config.engine;
+      return [
+        // The CLI recognizes the `neutrino-2` alias (a bare local directory is
+        // misclassified as a TRTC container). FERMION_MODEL_DIR points discovery
+        // at our own sibling folder, so no download/cache copy is triggered.
+        '-m', 'fermion.cli', 'serve', 'neutrino-2',
+        '--host', '127.0.0.1', '--port', String(config.enginePort),
+        '--ctx', String(e.ctxSize), '--kv', String(e.kvMode || 'auto'), '--effort', String(e.reasoningEffort || 'medium'),
+        '--api-key', this.internalKey, '--no-spec',
+      ];
+    }
     const e = config.engine;
     const args = [
       '--model', config.modelPath,
@@ -151,7 +166,8 @@ class EngineManager extends EventEmitter {
       return false;
     }
     const image = tasklistImage(pid);
-    if (!image || !/^llama-server(\.exe)?$/i.test(image)) {
+    const kind = this.getConfig().kind || 'llama';
+    if (!image || !(kind === 'fermion' ? /^python(\.exe)?$/i.test(image) : /^llama-server(\.exe)?$/i.test(image)) || (runtime.engineModelId && runtime.engineModelId !== (this.getConfig().id || 'loyal'))) {
       this.pid = null;
       this._writeRuntime({ enginePid: null });
       return false;
@@ -173,8 +189,9 @@ class EngineManager extends EventEmitter {
     if (this.status === 'running' || this.status === 'starting') return this.info();
     if (this.status === 'stopping') throw Object.assign(new Error('引擎正在停止，请稍后再启动'), { statusCode: 409, code: 'engine_busy' });
     const config = this.getConfig();
-    if (!fs.existsSync(config.modelPath)) {
-      this._setStatus('error', { lastError: `模型文件不存在：${config.modelPath}`, pid: null, startedAt: null, readyAt: null });
+    const fermion = config.kind === 'fermion';
+    if (!fs.existsSync(fermion ? (config.weightsFile || config.modelPath) : config.modelPath)) {
+      this._setStatus('error', { lastError: fermion ? 'Neutrino-2 权重不存在：' + (config.weightsFile || config.modelPath) : `模型文件不存在：${config.modelPath}`, pid: null, startedAt: null, readyAt: null });
       throw Object.assign(new Error(this.lastError), { statusCode: 500, code: 'model_missing' });
     }
     if (!fs.existsSync(config.serverExe)) {
@@ -188,13 +205,19 @@ class EngineManager extends EventEmitter {
     this.readyAt = null;
     this.startedAt = Date.now();
     this.adopted = false;
-    this._appendLog(`\n[${new Date().toISOString()}] panel: starting llama-server (ctx=${config.engine.ctxSize}, gpu-layers=${config.engine.gpuLayers})`);
+    this.runtimeInfo = null;
+    if (fermion) fs.appendFileSync(this.logFile, `\n[${new Date().toISOString()}] panel: model switched to ${config.label || config.id} · backend fermion-research · serving ${config.modelPath}\n`, 'utf8');
+    this._appendLog(`[${new Date().toISOString()}] panel: starting ${fermion ? 'Fermion Neutrino-2' : 'llama-server'} (ctx=${config.engine.ctxSize}${fermion ? `, kv=${config.engine.kvMode}, effort=${config.engine.reasoningEffort}` : `, gpu-layers=${config.engine.gpuLayers}`})`);
     let fd;
     let child;
     try {
       fd = fs.openSync(this.logFile, 'a');
-      const env = { ...process.env, PATH: `${path.dirname(config.serverExe)};${process.env.PATH || ''}`, CUDA_VISIBLE_DEVICES: process.env.CUDA_VISIBLE_DEVICES || '0' };
-      child = spawn(config.serverExe, args, { cwd: path.dirname(config.serverExe), env, windowsHide: true, stdio: ['ignore', fd, fd] });
+      const env = { ...process.env, PATH: `${path.dirname(config.serverExe)};${process.env.PATH || ''}`, CUDA_VISIBLE_DEVICES: process.env.CUDA_VISIBLE_DEVICES || '0', PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' };
+      if (fermion) {
+        env.FERMION_MODEL_DIR = config.modelPath; env.FERMION_HOME = path.join(DIRS.data, 'fermion'); env.FERMION_BACKEND = 'cuda'; env.FERMION_NO_REQUEST_LOG = '1';
+        env.HF_HUB_OFFLINE = '1'; // weights are already local; never auto-fetch a draft or anything else at launch
+      }
+      child = spawn(config.serverExe, args, { cwd: fermion ? DIRS.root : path.dirname(config.serverExe), env, windowsHide: true, stdio: ['ignore', fd, fd] });
     } catch (err) {
       this._setStatus('error', { lastError: `无法启动推理进程：${err.message}`, pid: null });
       throw Object.assign(new Error(this.lastError), { statusCode: 500, code: 'spawn_failed' });
@@ -203,7 +226,7 @@ class EngineManager extends EventEmitter {
     }
     this.child = child;
     this.pid = child.pid;
-    this._writeRuntime({ enginePid: this.pid, engineStartedAt: this.startedAt });
+    this._writeRuntime({ enginePid: this.pid, engineStartedAt: this.startedAt, engineModelId: config.id || 'loyal', engineKind: config.kind || 'llama' });
     this._setStatus('starting');
     child.once('error', (err) => {
       if (this.child !== child) return;
@@ -216,6 +239,7 @@ class EngineManager extends EventEmitter {
   }
 
   async _waitReady(child, token) {
+    const fermion = this.getConfig().kind === 'fermion';
     const deadline = Date.now() + 5 * 60 * 1000;
     while (this.child === child && this._runToken === token && this.status === 'starting' && Date.now() < deadline) {
       const health = await this._health(1800);
@@ -224,7 +248,8 @@ class EngineManager extends EventEmitter {
         // llama-server reports "ok" before its first inference has paid for
         // lazy CUDA module loading and page-in of the memory-mapped weights.
         // A tiny real inference here makes "运行中" mean actually responsive.
-        await this._warmup(token);
+        if (!fermion) await this._warmup(token);
+        else this.runtimeInfo = { maxSeq: Number(health.max_seq) || null, kvLabel: health.kv_label || null, kvMb: health.kv_mb ?? null, effort: health.effort || null, backend: health.backend || null, version: health.version || null };
         if (this.child !== child || this._runToken !== token || this.status !== 'starting') return;
         this._setStatus('running', { readyAt: Date.now(), lastError: null });
         return;
@@ -268,6 +293,7 @@ class EngineManager extends EventEmitter {
     if (this.child !== child) return;
     this.child = null;
     this.pid = null;
+    this.runtimeInfo = null;
     this.readyAt = null;
     this._writeRuntime({ enginePid: null });
     const exit = { code, signal: signal || null, at: Date.now() };
@@ -284,6 +310,7 @@ class EngineManager extends EventEmitter {
   async stop() {
     if (this.status === 'stopped' && !this.pid && !this.child) return this.info();
     this._intentional = true;
+    this.runtimeInfo = null;
     this._runToken++;
     const child = this.child;
     const pid = this.pid;
@@ -311,7 +338,8 @@ class EngineManager extends EventEmitter {
     } else {
       if (pid && isPidAlive(pid)) {
         const image = tasklistImage(pid);
-        if (image && /^llama-server(\.exe)?$/i.test(image)) {
+        const kind = this.getConfig().kind || 'llama';
+        if (image && (kind === 'fermion' ? /^python(\.exe)?$/i.test(image) : /^llama-server(\.exe)?$/i.test(image))) {
           const ok = killTree(pid);
           if (!ok) {
             this._intentional = false;
