@@ -215,6 +215,9 @@ class EngineManager extends EventEmitter {
       const env = { ...process.env, PATH: `${path.dirname(config.serverExe)};${process.env.PATH || ''}`, CUDA_VISIBLE_DEVICES: process.env.CUDA_VISIBLE_DEVICES || '0', PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' };
       if (fermion) {
         env.FERMION_MODEL_DIR = config.modelPath; env.FERMION_HOME = path.join(DIRS.data, 'fermion'); env.FERMION_BACKEND = 'cuda'; env.FERMION_NO_REQUEST_LOG = '1';
+        // Allow larger contexts on smaller GPUs: the official NVIDIA runtime defaults its expert-offload target to 16K.
+        // Matching that target to the requested context lets it move more expert layers to system RAM when needed.
+        env.N2_MOE_HOST_CTX = String(config.engine.ctxSize);
         env.HF_HUB_OFFLINE = '1'; // weights are already local; never auto-fetch a draft or anything else at launch
       }
       child = spawn(config.serverExe, args, { cwd: fermion ? DIRS.root : path.dirname(config.serverExe), env, windowsHide: true, stdio: ['ignore', fd, fd] });
