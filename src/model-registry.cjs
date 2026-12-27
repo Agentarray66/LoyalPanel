@@ -21,7 +21,7 @@ function defaultFermionProfile() {
     serverExe: python, enginePort: DEFAULT_CONFIG.enginePort, autoStartEngine: false,
     params: '26.4B · looped', format: 'FERMV510 · packed', sizeBytes: 4795427584, nativeContext: 131072,
     runtimeVersion: 'fermion-research 0.3.42',
-    engine: { ctxSize: 32768, kvMode: 'auto', reasoningEffort: 'medium', temperature: 1.0, topP: 0.95 },
+    engine: { ctxSize: 32768, kvMode: 'auto', reasoningEffort: 'medium', speculative: false, temperature: 1.0, topP: 0.95 },
     ui: { eyebrow: 'FERMION RESEARCH / NEUTRINO-2', titleHtml: '小体积里，<br><em>深推理。</em>', description: '26.4B 循环推理模型 · 4.80 GB 极低比特权重 · 131K 原生上下文 · 支持思考强度与工具调用', chips: ['FERMV510', 'LOOPED', '26.4B'] },
   };
 }
@@ -97,6 +97,7 @@ class ModelRegistry {
         if (k === 'ctxSize') { if (!ALLOWED_CTX.includes(v)) throw Object.assign(new Error('Neutrino-2 ctxSize 必须是 8192–131072 的受支持值'), { statusCode: 400 }); next.engine[k] = v; }
         else if (k === 'kvMode') { if (!ALLOWED_KV.includes(v)) throw Object.assign(new Error('kvMode 无效'), { statusCode: 400 }); next.engine[k] = v; }
         else if (k === 'reasoningEffort') { if (!ALLOWED_EFFORT.includes(v)) throw Object.assign(new Error('reasoningEffort 无效'), { statusCode: 400 }); next.engine[k] = v; }
+        else if (k === 'speculative') { if (typeof v !== 'boolean') throw Object.assign(new Error('speculative 必须是布尔值'), { statusCode: 400 }); next.engine[k] = v; }
         else throw Object.assign(new Error('Neutrino-2 不支持该项：engine.' + k), { statusCode: 400 });
       }
       this.models[p.id] = next;

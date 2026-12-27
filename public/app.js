@@ -195,6 +195,7 @@
     const scalarFields = ['gpuLayersField', 'flashField', 'parallelField', 'threadsField'];
     for (const id of scalarFields) $(id).classList.toggle('hidden', fermion);
     $('effortField').classList.toggle('hidden', !fermion);
+    $('speculativeField').classList.toggle('hidden', !fermion);
     $('samplingBlock').classList.toggle('hidden', fermion);
     $('diskModeBlock').classList.toggle('hidden', fermion);
     $('setCtx').innerHTML = fermion
@@ -691,7 +692,7 @@ print(resp.choices[0].message.content)`,
     const e = s.config.engine;
     const fermion = s.config.kind === 'fermion';
     if (fermion) {
-      setSelect($('setCtx'), e.ctxSize); setSelect($('setCache'), e.kvMode || 'auto'); setSelect($('setEffort'), e.reasoningEffort || 'medium');
+      setSelect($('setCtx'), e.ctxSize); setSelect($('setCache'), e.kvMode || 'auto'); setSelect($('setEffort'), e.reasoningEffort || 'medium'); $('setSpeculative').checked = e.speculative === true;
       $('setAutoStart').checked = Boolean(s.config.autoStartEngine);
       state.settingsDirty = false; state.settingsLoaded = true; $('settingsHint').textContent = ''; return;
     }
@@ -714,8 +715,8 @@ print(resp.choices[0].message.content)`,
   $('btnResetSettings').addEventListener('click', () => {
     const r = recommended();
     if (state.status?.config?.kind === 'fermion') {
-      setSelect($('setCtx'), r.ctxSize); setSelect($('setCache'), r.kvMode); setSelect($('setEffort'), r.reasoningEffort); $('setAutoStart').checked = r.autoStartEngine;
-      state.settingsDirty = true; $('settingsHint').textContent = '已填入 Neutrino-2 推荐值（32K 上下文 / auto KV / medium 思考），点击“保存设置”生效'; return;
+      setSelect($('setCtx'), r.ctxSize); setSelect($('setCache'), r.kvMode); setSelect($('setEffort'), r.reasoningEffort); $('setSpeculative').checked = r.speculative === true; $('setAutoStart').checked = r.autoStartEngine;
+      state.settingsDirty = true; $('settingsHint').textContent = r.speculative ? '已填入 Neutrino-2 性能推荐值（草稿头 + 高上下文请求；由运行时按显存自动平衡），点击“保存设置”生效' : '已填入 Neutrino-2 推荐值，点击“保存设置”生效'; return;
     }
     setSelect($('setCtx'), r.ctxSize); setSelect($('setGpuLayers'), r.gpuLayers); setSelect($('setFlash'), r.flashAttn); setSelect($('setParallel'), r.parallel); setSelect($('setCache'), r.cacheTypeK); $('setThreads').value = r.threads; $('setAutoStart').checked = r.autoStartEngine;
     $('setDiskMode').checked = r.diskMode; setSelect($('setSleepIdle'), r.sleepIdleSeconds); renderDiskModeState(r.diskMode, false);
@@ -730,7 +731,7 @@ print(resp.choices[0].message.content)`,
     event.preventDefault();
     const cpuMax = Math.max(1, state.status?.system?.cpuCount || 64);
     if (state.status?.config?.kind === 'fermion') {
-      const patch = { autoStartEngine: $('setAutoStart').checked, engine: { ctxSize: Number($('setCtx').value), kvMode: $('setCache').value, reasoningEffort: $('setEffort').value } };
+      const patch = { autoStartEngine: $('setAutoStart').checked, engine: { ctxSize: Number($('setCtx').value), kvMode: $('setCache').value, reasoningEffort: $('setEffort').value, speculative: $('setSpeculative').checked } };
       const btn = $('btnSaveSettings'); btn.disabled = true;
       try {
         const data = await admin('/api/config', { method: 'PUT', body: patch });

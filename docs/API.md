@@ -227,7 +227,7 @@ Anthropic 路由：
 | `POST /api/keys/{id}/reveal` | 取回指定密钥明文 |
 | `POST /api/keys/{id}/rotate` | 轮换，旧密钥立即失效 |
 | `DELETE /api/keys/{id}` | 撤销；最后一个密钥禁止删除（`409 last_key`） |
-| `PUT /api/config` | 仅更新当前活动后端的配置并持久化。llama：`autoStartEngine` 与 `engine` 中 ctxSize/gpuLayers/flashAttn/threads/threadsBatch/parallel/cacheTypeK/cacheTypeV，采样参数 temperature/topP/topK/minP/presencePenalty，以及磁盘按需开关 diskMode 与空闲卸载秒数 sleepIdleSeconds。Fermion：`autoStartEngine` 与 `engine` 中 ctxSize、kvMode（auto/compact/balanced/fp16/fkv5）、reasoningEffort（none/low/medium/high/xhigh）；不支持的字段、越界值或类型错误返回400。响应 `requiresRestart` 指示是否需重启 |
+| `PUT /api/config` | 仅更新当前活动后端的配置并持久化。llama：`autoStartEngine` 与 `engine` 中 ctxSize/gpuLayers/flashAttn/threads/threadsBatch/parallel/cacheTypeK/cacheTypeV，采样参数 temperature/topP/topK/minP/presencePenalty，以及磁盘按需开关 diskMode 与空闲卸载秒数 sleepIdleSeconds。Fermion：`autoStartEngine` 与 `engine` 中 ctxSize、kvMode（auto/compact/balanced/fp16/fkv5）、reasoningEffort（none/low/medium/high/xhigh）、speculative（布尔；仅在本机已有官方草稿头时有效，小显存运行时可能自动压缩可用上下文）；不支持的字段、越界值或类型错误返回400。响应 `requiresRestart` 指示是否需重启 |
 | `POST /api/power/keep-awake` | 请求体 `{"enabled":true\|false}`。运行时阻止/恢复系统空闲休眠与熄屏，不需要重启模型；`enabled` 非布尔值返回400，非Windows返回501。成功返回 `{ok:true,power:{enabled,active,pid,since,...}}`；状态不写入 `config.json`，控制台重启后关闭，辅助进程随网关退出自动释放 |
 | `POST /api/selftest` | 通过本机公开 API 验证鉴权、模型列表与一次真实对话（关闭思考） |
 | `POST /api/shutdown` | 停止引擎与网关；之后可用 `start.cmd` 重启 |

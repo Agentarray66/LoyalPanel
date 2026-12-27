@@ -110,7 +110,7 @@ class EngineManager extends EventEmitter {
         '-m', 'fermion.cli', 'serve', 'neutrino-2',
         '--host', '127.0.0.1', '--port', String(config.enginePort),
         '--ctx', String(e.ctxSize), '--kv', String(e.kvMode || 'auto'), '--effort', String(e.reasoningEffort || 'medium'),
-        '--api-key', this.internalKey, '--no-spec',
+        '--api-key', this.internalKey, ...(e.speculative === true ? ['--force-spec'] : ['--no-spec']),
       ];
     }
     const e = config.engine;
